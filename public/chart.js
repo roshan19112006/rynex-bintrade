@@ -2,8 +2,8 @@ import {
   computeEMA,
   computeBollingerBands,
   analyzeMarketSignal
-} from '/shared/indicators.js';
-import { detectSupportResistance, computeATR } from '/shared/srStrategy.js';
+} from './shared/indicators.js';
+import { detectSupportResistance, computeATR } from './shared/srStrategy.js';
 
 export class TradingChart {
   constructor(canvas, tooltipEl) {

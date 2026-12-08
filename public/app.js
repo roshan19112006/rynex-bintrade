@@ -1,7 +1,7 @@
-import { TradingChart } from '/chart.js';
-import { evaluateBinaryTrade, analyzeMarketSignal } from '/shared/indicators.js';
-import { MarketEngine, TradeAccountManager } from '/shared/marketEngine.js';
-import { SelfLearningManager } from '/shared/selfLearner.js';
+import { TradingChart } from './chart.js';
+import { evaluateBinaryTrade, analyzeMarketSignal } from './shared/indicators.js';
+import { MarketEngine, TradeAccountManager } from './shared/marketEngine.js';
+import { SelfLearningManager } from './shared/selfLearner.js';
 
 const STORAGE_ML_KEY = 'rynex_bintrade_ml_state_v1';
 const STORAGE_ACCT_KEY = 'rynex_bintrade_acct_v1';
