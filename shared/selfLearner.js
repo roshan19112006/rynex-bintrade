@@ -5,7 +5,6 @@
  * and persists learned weights across restarts.
  */
 
-import fs from 'node:fs';
 import { TRAINED_ML_MODELS } from './trainedModelData.js';
 import { extractFeatureSnapshot } from './srStrategy.js';
 import { createAdamState, applyAdamBatch, forwardMLP } from './mlModel.js';
@@ -16,12 +15,12 @@ function clone(obj) {
 
 export class SelfLearningManager {
   constructor({
-    persistencePath = null,
+    storage = null,
     sampleIntervalMs = 15000,
     batchTrigger = 6,
     replayCapacity = 2000
   } = {}) {
-    this.persistencePath = persistencePath;
+    this.storage = storage;
     this.sampleIntervalMs = sampleIntervalMs;
     this.batchTrigger = batchTrigger;
     this.replayCapacity = replayCapacity;
@@ -39,7 +38,7 @@ export class SelfLearningManager {
       live: this.createBranchState(this.models.live, 60000)
     };
 
-    if (this.persistencePath) {
+    if (this.storage?.load) {
       this.loadState();
     }
   }
@@ -61,8 +60,10 @@ export class SelfLearningManager {
 
   loadState() {
     try {
-      if (!this.persistencePath || !fs.existsSync(this.persistencePath)) return false;
-      const raw = JSON.parse(fs.readFileSync(this.persistencePath, 'utf8'));
+      if (!this.storage?.load) return false;
+      const text = this.storage.load();
+      if (!text) return false;
+      const raw = typeof text === 'string' ? JSON.parse(text) : text;
       for (const key of ['otc', 'live']) {
         if (raw[key]?.model?.W1?.length === this.models[key].model.W1.length) {
           this.models[key].model = raw[key].model;
@@ -87,7 +88,7 @@ export class SelfLearningManager {
   }
 
   saveState() {
-    if (!this.persistencePath) return;
+    if (!this.storage?.save) return;
     try {
       const payload = {
         savedAt: new Date().toISOString(),
@@ -110,7 +111,7 @@ export class SelfLearningManager {
           replayBuffer: this.runtime.live.replayBuffer.slice(-600)
         }
       };
-      fs.writeFileSync(this.persistencePath, JSON.stringify(payload), 'utf8');
+      this.storage.save(JSON.stringify(payload));
     } catch {
       // Non-fatal persistence error
     }

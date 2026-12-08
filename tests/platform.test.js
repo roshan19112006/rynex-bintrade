@@ -15,6 +15,9 @@ import { TRAINED_ML_MODELS } from '../shared/trainedModelData.js';
 import { SelfLearningManager } from '../shared/selfLearner.js';
 import { MarketEngine } from '../shared/marketEngine.js';
 import { createAppServer } from '../server.js';
+import healthHandler from '../api/health.js';
+import bootstrapHandler from '../api/bootstrap.js';
+import candlesHandler from '../api/candles.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -256,9 +259,13 @@ test('Choppy/indecisive doji bars are detected and filtered to WAIT', () => {
 
 test('SelfLearningManager learns continuously from matured OTC and LIVE outcomes and persists state', () => {
   const tempFile = path.join(os.tmpdir(), `ryx-self-learn-${Date.now()}.json`);
+  const storage = {
+    load: () => (fs.existsSync(tempFile) ? fs.readFileSync(tempFile, 'utf8') : null),
+    save: (json) => fs.writeFileSync(tempFile, json, 'utf8')
+  };
   try {
     const learner = new SelfLearningManager({
-      persistencePath: tempFile,
+      storage,
       sampleIntervalMs: 15000,
       batchTrigger: 4
     });
@@ -281,11 +288,44 @@ test('SelfLearningManager learns continuously from matured OTC and LIVE outcomes
     learner.saveState();
     assert.ok(fs.existsSync(tempFile));
 
-    const reloaded = new SelfLearningManager({ persistencePath: tempFile });
+    const reloaded = new SelfLearningManager({ storage });
     const reloadedStats = reloaded.getStats();
     assert.equal(reloadedStats.otc.onlineUpdates, stats.otc.onlineUpdates);
     assert.equal(reloadedStats.live.samplesLearned, stats.live.samplesLearned);
   } finally {
     if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
   }
+});
+
+test('Vercel serverless API handlers return valid JSON responses', () => {
+  const invoke = (handler, url) => {
+    let body = '';
+    const headers = {};
+    const res = {
+      statusCode: 0,
+      setHeader(k, v) {
+        headers[k] = v;
+      },
+      end(chunk) {
+        body += chunk || '';
+      }
+    };
+    handler({ url }, res);
+    return { statusCode: res.statusCode, headers, json: JSON.parse(body) };
+  };
+
+  const h = invoke(healthHandler, '/api/health');
+  assert.equal(h.statusCode, 200);
+  assert.equal(h.json.ok, true);
+  assert.equal(h.json.mode, 'vercel');
+
+  const b = invoke(bootstrapHandler, '/api/bootstrap?assetId=EURUSD-OTC&tf=15');
+  assert.equal(b.statusCode, 200);
+  assert.ok(b.json.markets.length >= 12);
+  assert.ok(b.json.candles.length >= 40);
+
+  const c = invoke(candlesHandler, '/api/candles?assetId=BTCUSD-LIVE&tf=30');
+  assert.equal(c.statusCode, 200);
+  assert.equal(c.json.assetId, 'BTCUSD-LIVE');
+  assert.ok(c.json.candles.length >= 40);
 });

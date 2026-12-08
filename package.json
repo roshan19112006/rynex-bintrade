@@ -6,8 +6,12 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "build": "node scripts/buildVercel.js",
     "train": "node scripts/trainModel.js",
     "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   },
   "keywords": [
     "binary-trading",

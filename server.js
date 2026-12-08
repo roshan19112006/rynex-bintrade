@@ -68,7 +68,13 @@ export function createAppServer({
   tickIntervalMs = 1000,
   persistencePath = path.join(__dirname, 'shared', 'liveModelState.json')
 } = {}) {
-  const selfLearner = new SelfLearningManager({ persistencePath });
+  const storage = persistencePath
+    ? {
+        load: () => (fs.existsSync(persistencePath) ? fs.readFileSync(persistencePath, 'utf8') : null),
+        save: (json) => fs.writeFileSync(persistencePath, json, 'utf8')
+      }
+    : null;
+  const selfLearner = new SelfLearningManager({ storage });
   const engine = new MarketEngine({ mlModels: selfLearner.models });
   const account = new TradeAccountManager(engine);
   const sseClients = new Set();
@@ -99,7 +105,7 @@ export function createAppServer({
     const pathname = urlObj.pathname;
 
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, brand: 'Rynex BinTrade' });
+      return sendJson(res, 200, { ok: true, brand: 'Rynex BinTrade', mode: 'node' });
     }
 
     if (req.method === 'GET' && pathname === '/api/bootstrap') {

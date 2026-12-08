@@ -1,7 +1,15 @@
 import { TradingChart } from '/chart.js';
 import { evaluateBinaryTrade, analyzeMarketSignal } from '/shared/indicators.js';
+import { MarketEngine, TradeAccountManager } from '/shared/marketEngine.js';
+import { SelfLearningManager } from '/shared/selfLearner.js';
+
+const STORAGE_ML_KEY = 'rynex_bintrade_ml_state_v1';
+const STORAGE_ACCT_KEY = 'rynex_bintrade_acct_v1';
+
+let localRuntime = null;
 
 const state = {
+  runtimeMode: 'node', // 'node' | 'vercel'
   markets: [],
   selectedAssetId: 'EURUSD-OTC',
   tfSeconds: 15,
@@ -102,6 +110,13 @@ function showFeedback(text, isError = false) {
 }
 
 async function fetchCandles(assetId, tfSeconds) {
+  if (state.runtimeMode === 'vercel' && localRuntime) {
+    state.candles = [...localRuntime.engine.getCandles(assetId, tfSeconds)];
+    state.currentSignal = localRuntime.engine.getSignal(assetId, tfSeconds);
+    renderAll();
+    return;
+  }
+
   const res = await fetch(`/api/candles?assetId=${encodeURIComponent(assetId)}&tf=${tfSeconds}`);
   if (!res.ok) return;
   const data = await res.json();
@@ -443,6 +458,24 @@ async function placeTrade(direction, customDuration = null) {
   const amount = Number(els.stakeInput.value) || state.stake;
 
   try {
+    if (state.runtimeMode === 'vercel' && localRuntime) {
+      localRuntime.account.placeTrade({
+        assetId: asset.id,
+        accountType: state.accountType,
+        direction,
+        amount,
+        durationSeconds
+      });
+      const acctState = localRuntime.account.getState();
+      state.balances = acctState.balances;
+      state.activeTrades = acctState.activeTrades;
+      state.history = acctState.history;
+      saveBrowserAccount(acctState);
+      showFeedback(`${direction} ${fmtMoney(amount)} placed on ${asset.symbol} (${durationSeconds}s)`);
+      renderAll();
+      return;
+    }
+
     const res = await fetch('/api/trade', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -482,6 +515,16 @@ function wireEvents() {
   });
 
   els.btnTopUp.addEventListener('click', async () => {
+    if (state.runtimeMode === 'vercel' && localRuntime) {
+      localRuntime.account.topUpDemo(10000);
+      const acctState = localRuntime.account.getState();
+      state.balances = acctState.balances;
+      saveBrowserAccount(acctState);
+      showFeedback('Added $10,000.00 to DEMO balance');
+      renderTopBar();
+      return;
+    }
+
     const res = await fetch('/api/demo/topup', { method: 'POST' });
     if (res.ok) {
       const data = await res.json();
@@ -621,6 +664,77 @@ function wireEvents() {
   });
 }
 
+function saveBrowserAccount(acctState) {
+  try {
+    localStorage.setItem(
+      STORAGE_ACCT_KEY,
+      JSON.stringify({
+        balances: acctState.balances,
+        history: (acctState.history || []).slice(0, 50)
+      })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function handleTickPayload(payload) {
+  state.markets = payload.markets || state.markets;
+  state.balances = payload.account.balances;
+  state.activeTrades = payload.account.activeTrades;
+  state.history = payload.account.history;
+  if (payload.mlStats) state.mlStats = payload.mlStats;
+
+  if (Array.isArray(payload.settled) && payload.settled.length > 0) {
+    const latest = payload.settled[0];
+    const sign = latest.profit >= 0 ? '+' : '-';
+    showFeedback(
+      `${latest.symbol} ${latest.direction} settled: ${latest.status} (${sign}${fmtMoney(Math.abs(latest.profit))})`,
+      latest.status === 'LOSS'
+    );
+    if (state.runtimeMode === 'vercel') {
+      saveBrowserAccount(payload.account);
+    }
+  }
+
+  const asset = getSelectedAsset();
+  if (asset) {
+    const nowSec = Math.floor(payload.timestamp / 1000);
+    const bucket = Math.floor(nowSec / state.tfSeconds) * state.tfSeconds;
+    const lastCandle = state.candles[state.candles.length - 1];
+
+    if (lastCandle && lastCandle.time === bucket) {
+      if (asset.price > lastCandle.high) lastCandle.high = asset.price;
+      if (asset.price < lastCandle.low) lastCandle.low = asset.price;
+      lastCandle.close = asset.price;
+    } else if (state.candles.length > 0) {
+      const open = lastCandle ? lastCandle.close : asset.price;
+      state.candles.push({
+        time: bucket,
+        open,
+        high: Math.max(open, asset.price),
+        low: Math.min(open, asset.price),
+        close: asset.price
+      });
+      if (state.candles.length > 180) state.candles.shift();
+    }
+
+    const customModels = localRuntime ? localRuntime.selfLearner.models : null;
+    if (state.tfSeconds === 15 && asset.signal) {
+      state.currentSignal = asset.signal;
+    } else if (state.candles.length >= 40) {
+      state.currentSignal = analyzeMarketSignal(state.candles, asset.marketType, state.tfSeconds, customModels);
+    } else {
+      state.currentSignal = asset.signal;
+    }
+
+    recordSignalSample(asset, state.currentSignal || asset.signal);
+  }
+
+  updatePendingSignalLog();
+  renderAll();
+}
+
 function connectStream() {
   const es = new EventSource('/api/stream');
 
@@ -629,58 +743,7 @@ function connectStream() {
   });
 
   es.addEventListener('tick', (evt) => {
-    const payload = JSON.parse(evt.data);
-    state.markets = payload.markets || state.markets;
-    state.balances = payload.account.balances;
-    state.activeTrades = payload.account.activeTrades;
-    state.history = payload.account.history;
-    if (payload.mlStats) state.mlStats = payload.mlStats;
-
-    if (Array.isArray(payload.settled) && payload.settled.length > 0) {
-      const latest = payload.settled[0];
-      const sign = latest.profit >= 0 ? '+' : '-';
-      showFeedback(
-        `${latest.symbol} ${latest.direction} settled: ${latest.status} (${sign}${fmtMoney(Math.abs(latest.profit))})`,
-        latest.status === 'LOSS'
-      );
-    }
-
-    const asset = getSelectedAsset();
-    if (asset) {
-      // Update current candle cleanly from live tick
-      const nowSec = Math.floor(payload.timestamp / 1000);
-      const bucket = Math.floor(nowSec / state.tfSeconds) * state.tfSeconds;
-      const lastCandle = state.candles[state.candles.length - 1];
-
-      if (lastCandle && lastCandle.time === bucket) {
-        if (asset.price > lastCandle.high) lastCandle.high = asset.price;
-        if (asset.price < lastCandle.low) lastCandle.low = asset.price;
-        lastCandle.close = asset.price;
-      } else if (state.candles.length > 0) {
-        const open = lastCandle ? lastCandle.close : asset.price;
-        state.candles.push({
-          time: bucket,
-          open,
-          high: Math.max(open, asset.price),
-          low: Math.min(open, asset.price),
-          close: asset.price
-        });
-        if (state.candles.length > 180) state.candles.shift();
-      }
-
-      if (state.tfSeconds === 15 && asset.signal) {
-        state.currentSignal = asset.signal;
-      } else if (state.candles.length >= 40) {
-        state.currentSignal = analyzeMarketSignal(state.candles, asset.marketType, state.tfSeconds);
-      } else {
-        state.currentSignal = asset.signal;
-      }
-
-      recordSignalSample(asset, state.currentSignal || asset.signal);
-    }
-
-    updatePendingSignalLog();
-    renderAll();
+    handleTickPayload(JSON.parse(evt.data));
   });
 
   es.onerror = () => {
@@ -688,8 +751,84 @@ function connectStream() {
   };
 }
 
+function startVercelClientRuntime() {
+  state.runtimeMode = 'vercel';
+  const mlStorage = {
+    load: () => {
+      try {
+        return localStorage.getItem(STORAGE_ML_KEY);
+      } catch {
+        return null;
+      }
+    },
+    save: (json) => {
+      try {
+        localStorage.setItem(STORAGE_ML_KEY, json);
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+  };
+
+  const selfLearner = new SelfLearningManager({ storage: mlStorage });
+  const engine = new MarketEngine({ mlModels: selfLearner.models });
+  const account = new TradeAccountManager(engine);
+
+  try {
+    const savedAcct = JSON.parse(localStorage.getItem(STORAGE_ACCT_KEY) || 'null');
+    if (savedAcct?.balances) account.balances = savedAcct.balances;
+    if (Array.isArray(savedAcct?.history)) account.history = savedAcct.history;
+  } catch {
+    // ignore corrupt saved state
+  }
+
+  localRuntime = { selfLearner, engine, account };
+  els.feedStatusText.textContent = 'VERCEL LIVE ENGINE';
+
+  state.markets = engine.getAllSnapshots(15);
+  state.candles = [...engine.getCandles(state.selectedAssetId, state.tfSeconds)];
+  state.currentSignal = engine.getSignal(state.selectedAssetId, state.tfSeconds);
+  const acctState = account.getState();
+  state.balances = acctState.balances;
+  state.activeTrades = acctState.activeTrades;
+  state.history = acctState.history;
+  state.mlStats = selfLearner.getStats();
+  renderAll();
+
+  setInterval(() => {
+    const now = Date.now();
+    const markets = engine.stepAll(now);
+    selfLearner.observeAndLearn(engine, now);
+    const settled = account.settleDueTrades(now);
+    handleTickPayload({
+      timestamp: now,
+      markets,
+      settled,
+      account: account.getState(),
+      mlStats: selfLearner.getStats()
+    });
+  }, 1000);
+}
+
 async function init() {
   wireEvents();
+
+  let healthMode = 'vercel';
+  try {
+    const healthRes = await fetch('/api/health');
+    if (healthRes.ok) {
+      const health = await healthRes.json();
+      healthMode = health.mode || 'node';
+    }
+  } catch {
+    healthMode = 'vercel';
+  }
+
+  if (healthMode === 'vercel') {
+    startVercelClientRuntime();
+    return;
+  }
+
   const res = await fetch(`/api/bootstrap?assetId=${encodeURIComponent(state.selectedAssetId)}&tf=${state.tfSeconds}`);
   const data = await res.json();
   state.markets = data.markets || [];

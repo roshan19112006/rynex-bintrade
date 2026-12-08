@@ -27,3 +27,9 @@ npm run train
 ```bash
 npm test
 ```
+
+## Deploy to Vercel
+- Included [`vercel.json`](./vercel.json) (`buildCommand: "node scripts/buildVercel.js"`, `outputDirectory: "public"`) and serverless endpoints under `api/`.
+- On Vercel, the frontend automatically switches to `VERCEL LIVE ENGINE` mode using `MarketEngine`, `TradeAccountManager`, and `SelfLearningManager` persisted in browser `localStorage`.
+- Import `roshan19112006/rynex-bintrade` on [vercel.com/new](https://vercel.com/new) and click **Deploy** (zero environment variables required).
+

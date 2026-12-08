@@ -1,5 +1,7 @@
 node_modules/
 shared/liveModelState.json
+public/shared/
+.vercel
 *.log
 .DS_Store
 Thumbs.db
