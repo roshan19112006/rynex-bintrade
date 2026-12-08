@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rynex BinTrade — Binary Options Terminal (OTC &amp; Live Markets)</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Navigation Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
+            <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#ryxGrad)" />
+            <path d="M8 21L14 14L18 17.5L24.5 10" stroke="#041019" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M20.5 10H24.5V14" stroke="#041019" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+            <defs>
+              <linearGradient id="ryxGrad" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#10b981" />
+                <stop offset="1" stop-color="#38bdf8" />
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">RYNEX <strong>BINTRADE</strong></span>
+          <span class="brand-tag">OTC &amp; LIVE BINARY TERMINAL</span>
+        </div>
+      </div>
+
+      <div class="active-asset-bar">
+        <div class="selected-pair-pill">
+          <span id="headerMarketBadge" class="market-badge otc">OTC</span>
+          <span id="headerSymbol" class="pair-title">EUR/USD OTC</span>
+          <span id="headerPrice" class="pair-price mono">--</span>
+          <span id="headerPayout" class="payout-chip">92% PAYOUT</span>
+        </div>
+        <div class="session-pill" id="headerSession">OTC 24/7</div>
+        <div class="feed-status-pill" id="feedStatus">
+          <span class="pulse-dot"></span>
+          <span id="feedStatusText">STREAM CONNECTED</span>
+        </div>
+      </div>
+
+      <div class="account-bar">
+        <div class="account-switch" role="group" aria-label="Account Mode">
+          <button id="btnDemoAcct" class="acct-btn active" data-account="DEMO">
+            <span class="acct-label">DEMO</span>
+            <span id="demoBalanceVal" class="acct-bal mono">$10,000.00</span>
+          </button>
+          <button id="btnLiveAcct" class="acct-btn" data-account="LIVE">
+            <span class="acct-label">LIVE</span>
+            <span id="liveBalanceVal" class="acct-bal mono">$2,500.00</span>
+          </button>
+        </div>
+        <button id="btnTopUp" class="topup-btn" title="Add $10,000 Demo Funds">+ Top Up</button>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Trading Workspace -->
+    <main class="workspace">
+      <!-- Left Rail: Markets & Live BUY/SELL Scanner -->
+      <aside class="markets-panel panel">
+        <div class="panel-header">
+          <h2>Markets Scanner</h2>
+          <div class="filter-tabs" role="tablist">
+            <button class="filter-tab active" data-filter="ALL">ALL</button>
+            <button class="filter-tab" data-filter="OTC">OTC</button>
+            <button class="filter-tab" data-filter="LIVE">LIVE</button>
+          </div>
+        </div>
+        <div class="search-box">
+          <input id="assetSearch" type="text" placeholder="Search pair (EUR/USD, BTC, OTC...)" autocomplete="off" />
+        </div>
+        <div id="assetList" class="asset-list" aria-label="Available trading assets"></div>
+      </aside>
+
+      <!-- Center: Interactive Chart & Bottom Trade Ledger -->
+      <section class="center-stage">
+        <div class="chart-panel panel">
+          <div class="chart-toolbar">
+            <div class="toolbar-group">
+              <span class="toolbar-label">Timeframe</span>
+              <div class="btn-group" id="tfGroup">
+                <button class="tool-btn" data-tf="5">5s</button>
+                <button class="tool-btn active" data-tf="15">15s</button>
+                <button class="tool-btn" data-tf="30">30s</button>
+                <button class="tool-btn" data-tf="60">1m</button>
+                <button class="tool-btn" data-tf="300">5m</button>
+              </div>
+            </div>
+
+            <div class="toolbar-group">
+              <span class="toolbar-label">Chart</span>
+              <div class="btn-group" id="chartTypeGroup">
+                <button class="tool-btn active" data-chart-type="candles">Candles</button>
+                <button class="tool-btn" data-chart-type="area">Area</button>
+              </div>
+            </div>
+
+            <div class="toolbar-group">
+              <span class="toolbar-label">Overlays</span>
+              <div class="btn-group">
+                <button id="toggleEMA" class="tool-btn active">EMA 9/21</button>
+                <button id="toggleBB" class="tool-btn active">Bollinger</button>
+                <button id="toggleSR" class="tool-btn active">S/R Zones</button>
+                <button id="toggleSignals" class="tool-btn active">Signals</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="chart-wrap" id="chartWrap">
+            <canvas id="priceChart"></canvas>
+            <div id="chartTooltip" class="chart-tooltip hidden"></div>
+            <div id="activeTradesOverlay" class="active-trades-overlay"></div>
+          </div>
+        </div>
+
+        <!-- Bottom Ledger -->
+        <div class="ledger-panel panel">
+          <div class="ledger-header">
+            <div class="ledger-tabs">
+              <button class="ledger-tab active" data-tab="active">
+                Active Trades <span id="activeCountBadge" class="count-badge">0</span>
+              </button>
+              <button class="ledger-tab" data-tab="history">
+                Trade History <span id="historyCountBadge" class="count-badge">0</span>
+              </button>
+              <button class="ledger-tab" data-tab="signals">
+                Signal Accuracy Log <span id="signalAccBadge" class="count-badge">--</span>
+              </button>
+            </div>
+            <div class="ledger-summary mono" id="ledgerSummary">
+              Win Rate: <strong id="winRateVal">--</strong>
+            </div>
+          </div>
+
+          <div class="ledger-body">
+            <div id="tabActive" class="tab-pane active">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Asset</th>
+                    <th>Type</th>
+                    <th>Direction</th>
+                    <th>Stake</th>
+                    <th>Entry</th>
+                    <th>Current</th>
+                    <th>Status</th>
+                    <th>Timer</th>
+                  </tr>
+                </thead>
+                <tbody id="activeTradesBody"></tbody>
+              </table>
+              <div id="activeEmpty" class="empty-state">No open binary positions. Choose BUY or SELL on the ticket to open a trade.</div>
+            </div>
+
+            <div id="tabHistory" class="tab-pane">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Asset</th>
+                    <th>Type</th>
+                    <th>Direction</th>
+                    <th>Stake</th>
+                    <th>Entry</th>
+                    <th>Exit</th>
+                    <th>Outcome</th>
+                    <th>Net P&amp;L</th>
+                  </tr>
+                </thead>
+                <tbody id="historyTradesBody"></tbody>
+              </table>
+              <div id="historyEmpty" class="empty-state">Settled trades will appear here.</div>
+            </div>
+
+            <div id="tabSignals" class="tab-pane">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Asset</th>
+                    <th>Market</th>
+                    <th>Signal</th>
+                    <th>Confidence</th>
+                    <th>Entry Price</th>
+                    <th>Expiry Price</th>
+                    <th>Result</th>
+                  </tr>
+                </thead>
+                <tbody id="signalLogBody"></tbody>
+              </table>
+              <div id="signalEmpty" class="empty-state">Signal verification records populate automatically as OTC &amp; Live BUY/SELL signals mature.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Panel: Rynex Signal Engine + Trade Ticket -->
+      <aside class="execution-panel">
+        <!-- Signal Intelligence Card -->
+        <div class="signal-card panel">
+          <div class="signal-card-top">
+            <div>
+              <span class="eyebrow">RYNEX ML + S/R ENGINE</span>
+              <h3 id="signalEngineMode" class="engine-name">OTC ML + S/R Range Engine</h3>
+            </div>
+            <span id="signalConfBadge" class="conf-badge mono">--%</span>
+          </div>
+
+          <div class="ml-setup-row">
+            <span id="signalSetupBadge" class="setup-pill">ANALYZING RANGE</span>
+            <span id="signalOosBadge" class="oos-pill mono">OOS --%</span>
+          </div>
+
+          <div class="self-learn-bar">
+            <span class="learn-dot"></span>
+            <span id="selfLearnStatus" class="mono">AUTO-LEARN: 0 updates • 0 samples</span>
+            <span id="selfLearnAcc" class="mono learn-acc">--</span>
+          </div>
+
+          <div id="signalVerdictBox" class="signal-verdict wait">
+            <div class="verdict-main">
+              <span id="signalActionLabel" class="verdict-action">WAIT</span>
+              <span id="signalStrengthLabel" class="verdict-sub">ANALYZING</span>
+            </div>
+            <div class="verdict-meta">
+              <span>ML Prob: <strong id="signalMlProbVal" class="mono">--%</strong></span>
+              <span>Exp: <strong id="signalExpVal" class="mono">60s</strong></span>
+            </div>
+          </div>
+
+          <div class="conf-bar-track">
+            <div id="signalConfFill" class="conf-bar-fill" style="width: 50%"></div>
+          </div>
+
+          <div class="indicator-grid" id="indicatorGrid">
+            <div class="ind-chip">
+              <span class="ind-name">EMA 9/21</span>
+              <span class="ind-val mono" id="indEmaVal">--</span>
+            </div>
+            <div class="ind-chip">
+              <span class="ind-name">RSI (14)</span>
+              <span class="ind-val mono" id="indRsiVal">--</span>
+            </div>
+            <div class="ind-chip">
+              <span class="ind-name">MACD</span>
+              <span class="ind-val mono" id="indMacdVal">--</span>
+            </div>
+            <div class="ind-chip">
+              <span class="ind-name">Bollinger</span>
+              <span class="ind-val mono" id="indBbVal">--</span>
+            </div>
+            <div class="ind-chip">
+              <span class="ind-name">Stoch</span>
+              <span class="ind-val mono" id="indStochVal">--</span>
+            </div>
+            <div class="ind-chip">
+              <span class="ind-name">S/R Range</span>
+              <span class="ind-val mono" id="indSrVal">--</span>
+            </div>
+            <div class="ind-chip">
+              <span class="ind-name">Chop</span>
+              <span class="ind-val mono" id="indChopVal">--</span>
+            </div>
+            <div class="ind-chip">
+              <span class="ind-name">Score</span>
+              <span class="ind-val mono" id="signalScoreVal">0.00</span>
+            </div>
+          </div>
+
+          <ul id="signalReasons" class="signal-reasons"></ul>
+
+          <button id="btnFollowSignal" class="follow-signal-btn" disabled>
+            Execute Recommended Signal
+          </button>
+        </div>
+
+        <!-- Binary Order Ticket -->
+        <div class="ticket-card panel">
+          <div class="ticket-header">
+            <h3>Order Ticket</h3>
+            <span id="ticketAcctTag" class="acct-tag demo">DEMO ACCOUNT</span>
+          </div>
+
+          <div class="field-group">
+            <label for="expirySelect">Expiration Time</label>
+            <div class="preset-grid" id="expiryPresets">
+              <button class="preset-btn" data-exp="15">15s</button>
+              <button class="preset-btn" data-exp="30">30s</button>
+              <button class="preset-btn active" data-exp="60">1m</button>
+              <button class="preset-btn" data-exp="120">2m</button>
+              <button class="preset-btn" data-exp="300">5m</button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <div class="label-row">
+              <label for="stakeInput">Investment ($)</label>
+              <div class="stake-helpers">
+                <button type="button" id="btnHalfStake" class="mini-btn">1/2</button>
+                <button type="button" id="btnDoubleStake" class="mini-btn">2x</button>
+              </div>
+            </div>
+            <input id="stakeInput" class="stake-input mono" type="number" min="1" step="1" value="100" />
+            <div class="preset-grid" id="stakePresets">
+              <button class="preset-btn" data-stake="10">$10</button>
+              <button class="preset-btn" data-stake="25">$25</button>
+              <button class="preset-btn" data-stake="50">$50</button>
+              <button class="preset-btn active" data-stake="100">$100</button>
+              <button class="preset-btn" data-stake="250">$250</button>
+            </div>
+          </div>
+
+          <div class="payout-summary">
+            <div class="summary-row">
+              <span>Payout Rate</span>
+              <strong id="ticketPayoutPct" class="mono accent-green">92%</strong>
+            </div>
+            <div class="summary-row">
+              <span>Est. Profit</span>
+              <strong id="ticketProfitVal" class="mono accent-green">+$92.00</strong>
+            </div>
+            <div class="summary-row">
+              <span>Total Return</span>
+              <strong id="ticketReturnVal" class="mono">$192.00</strong>
+            </div>
+          </div>
+
+          <div class="action-buttons">
+            <button id="btnBuy" class="trade-btn buy-btn">
+              <span class="btn-arrow">▲</span>
+              <span class="btn-copy">
+                <strong>BUY</strong>
+                <small>HIGHER / CALL</small>
+              </span>
+            </button>
+            <button id="btnSell" class="trade-btn sell-btn">
+              <span class="btn-arrow">▼</span>
+              <span class="btn-copy">
+                <strong>SELL</strong>
+                <small>LOWER / PUT</small>
+              </span>
+            </button>
+          </div>
+
+          <div id="orderFeedback" class="order-feedback" role="status" aria-live="polite"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

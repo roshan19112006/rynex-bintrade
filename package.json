@@ -1,0 +1,20 @@
+{
+  "name": "rynex-bintrade",
+  "version": "1.0.0",
+  "description": "Rynex BinTrade — Binary Options Trading Platform with OTC & Live Market Signal Engine",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "train": "node scripts/trainModel.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "keywords": [
+    "binary-trading",
+    "rynex-bintrade",
+    "otc",
+    "live-markets",
+    "technical-analysis"
+  ],
+  "license": "MIT"
+}
