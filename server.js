@@ -49,63 +49,42 @@ function parseBody(req) {
   });
 }
 
+const PUBLIC_DIR = fs.existsSync(path.resolve(__dirname, 'public'))
+  ? path.resolve(__dirname, 'public')
+  : path.resolve(process.cwd(), 'public');
+const SHARED_DIR = fs.existsSync(path.resolve(__dirname, 'shared'))
+  ? path.resolve(__dirname, 'shared')
+  : path.resolve(process.cwd(), 'shared');
+
 function safeStaticPath(urlPath) {
   const clean = urlPath.split('?')[0];
   if (clean.startsWith('/shared/')) {
     const rel = clean.slice('/shared/'.length);
-    const resolved = path.resolve(__dirname, 'shared', rel);
-    if (!resolved.startsWith(path.resolve(__dirname, 'shared'))) return null;
+    const resolved = path.resolve(SHARED_DIR, rel);
+    if (!resolved.startsWith(SHARED_DIR)) return null;
     return resolved;
   }
 
   const rel = clean === '/' ? 'index.html' : clean.replace(/^\/+/, '');
-  const resolved = path.resolve(__dirname, 'public', rel);
-  if (!resolved.startsWith(path.resolve(__dirname, 'public'))) return null;
+  const resolved = path.resolve(PUBLIC_DIR, rel);
+  if (!resolved.startsWith(PUBLIC_DIR)) return null;
   return resolved;
 }
 
-export function createAppServer({
-  tickIntervalMs = 1000,
-  persistencePath = path.join(__dirname, 'shared', 'liveModelState.json')
-} = {}) {
-  const storage = persistencePath
-    ? {
-        load: () => (fs.existsSync(persistencePath) ? fs.readFileSync(persistencePath, 'utf8') : null),
-        save: (json) => fs.writeFileSync(persistencePath, json, 'utf8')
-      }
-    : null;
-  const selfLearner = new SelfLearningManager({ storage });
-  const engine = new MarketEngine({ mlModels: selfLearner.models });
-  const account = new TradeAccountManager(engine);
-  const sseClients = new Set();
-
-  const broadcast = (event, data) => {
-    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of sseClients) {
-      res.write(payload);
-    }
-  };
-
-  const ticker = setInterval(() => {
-    const now = Date.now();
-    const markets = engine.stepAll(now);
-    selfLearner.observeAndLearn(engine, now);
-    const settled = account.settleDueTrades(now);
-    broadcast('tick', {
-      timestamp: now,
-      markets,
-      settled,
-      account: account.getState(),
-      mlStats: selfLearner.getStats()
-    });
-  }, tickIntervalMs);
-
-  const server = http.createServer(async (req, res) => {
+function createRequestHandler({
+  engine,
+  account,
+  selfLearner,
+  broadcast = () => {},
+  sseClients = null,
+  mode = 'node'
+}) {
+  return async (req, res) => {
     const urlObj = new URL(req.url || '/', 'http://localhost');
     const pathname = urlObj.pathname;
 
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, brand: 'Rynex BinTrade', mode: 'node' });
+      return sendJson(res, 200, { ok: true, brand: 'Rynex BinTrade', mode });
     }
 
     if (req.method === 'GET' && pathname === '/api/bootstrap') {
@@ -170,7 +149,7 @@ export function createAppServer({
       }
     }
 
-    if (req.method === 'GET' && pathname === '/api/stream') {
+    if (req.method === 'GET' && pathname === '/api/stream' && sseClients) {
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
@@ -184,26 +163,73 @@ export function createAppServer({
       return;
     }
 
-    // Static files
     const filePath = safeStaticPath(pathname);
     if (!filePath) {
       res.writeHead(403);
       return res.end('Forbidden');
     }
 
-    fs.readFile(filePath, (err, content) => {
-      if (err) {
-        res.writeHead(404);
-        return res.end('Not found');
-      }
+    try {
+      const content = await fs.promises.readFile(filePath);
       const ext = path.extname(filePath).toLowerCase();
       res.writeHead(200, {
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
         'Cache-Control': 'no-store'
       });
-      res.end(content);
+      return res.end(content);
+    } catch {
+      res.writeHead(404);
+      return res.end('Not found');
+    }
+  };
+}
+
+export function createAppServer({
+  tickIntervalMs = 1000,
+  persistencePath = path.join(__dirname, 'shared', 'liveModelState.json')
+} = {}) {
+  const storage = persistencePath
+    ? {
+        load: () => (fs.existsSync(persistencePath) ? fs.readFileSync(persistencePath, 'utf8') : null),
+        save: (json) => fs.writeFileSync(persistencePath, json, 'utf8')
+      }
+    : null;
+  const selfLearner = new SelfLearningManager({ storage });
+  const engine = new MarketEngine({ mlModels: selfLearner.models });
+  const account = new TradeAccountManager(engine);
+  const sseClients = new Set();
+
+  const broadcast = (event, data) => {
+    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of sseClients) {
+      res.write(payload);
+    }
+  };
+
+  const ticker = setInterval(() => {
+    const now = Date.now();
+    const markets = engine.stepAll(now);
+    selfLearner.observeAndLearn(engine, now);
+    const settled = account.settleDueTrades(now);
+    broadcast('tick', {
+      timestamp: now,
+      markets,
+      settled,
+      account: account.getState(),
+      mlStats: selfLearner.getStats()
     });
-  });
+  }, tickIntervalMs);
+
+  const server = http.createServer(
+    createRequestHandler({
+      engine,
+      account,
+      selfLearner,
+      broadcast,
+      sseClients,
+      mode: 'node'
+    })
+  );
 
   server.on('close', () => {
     clearInterval(ticker);
@@ -217,7 +243,24 @@ export function createAppServer({
   return { server, engine, account, selfLearner };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+let vercelHandlerInstance = null;
+
+export default async function vercelHandler(req, res) {
+  if (!vercelHandlerInstance) {
+    const selfLearner = new SelfLearningManager({ storage: null });
+    const engine = new MarketEngine({ mlModels: selfLearner.models });
+    const account = new TradeAccountManager(engine);
+    vercelHandlerInstance = createRequestHandler({
+      engine,
+      account,
+      selfLearner,
+      mode: 'vercel'
+    });
+  }
+  return vercelHandlerInstance(req, res);
+}
+
+const isMain = !process.env.VERCEL && process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMain) {
   const port = Number(process.env.PORT) || 4173;
   const { server, selfLearner } = createAppServer();

@@ -15,6 +15,7 @@ import { TRAINED_ML_MODELS } from '../shared/trainedModelData.js';
 import { SelfLearningManager } from '../shared/selfLearner.js';
 import { MarketEngine } from '../shared/marketEngine.js';
 import { createAppServer } from '../server.js';
+import vercelHandler from '../server.js';
 import healthHandler from '../api/health.js';
 import bootstrapHandler from '../api/bootstrap.js';
 import candlesHandler from '../api/candles.js';
@@ -328,4 +329,40 @@ test('Vercel serverless API handlers return valid JSON responses', () => {
   assert.equal(c.statusCode, 200);
   assert.equal(c.json.assetId, 'BTCUSD-LIVE');
   assert.ok(c.json.candles.length >= 40);
+});
+
+test('server.js default export handles Vercel Node preset requests cleanly', async () => {
+  const call = async (url, method = 'GET') => {
+    let body = '';
+    const headers = {};
+    const res = {
+      statusCode: 0,
+      headersSent: false,
+      writeHead(code, hdrs = {}) {
+        this.statusCode = code;
+        Object.assign(headers, hdrs);
+      },
+      setHeader(k, v) {
+        headers[k] = v;
+      },
+      end(chunk) {
+        if (chunk) body += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+        this.headersSent = true;
+      }
+    };
+    await vercelHandler({ url, method }, res);
+    return { statusCode: res.statusCode, headers, body };
+  };
+
+  const health = await call('/api/health');
+  assert.equal(health.statusCode, 200);
+  assert.equal(JSON.parse(health.body).mode, 'vercel');
+
+  const home = await call('/');
+  assert.equal(home.statusCode, 200);
+  assert.ok(home.body.includes('RYNEX'));
+
+  const shared = await call('/shared/indicators.js');
+  assert.equal(shared.statusCode, 200);
+  assert.ok(shared.body.includes('analyzeMarketSignal'));
 });
