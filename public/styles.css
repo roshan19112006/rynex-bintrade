@@ -528,35 +528,137 @@ html, body {
   position: relative;
   flex: 1;
   min-height: 0;
-  background: radial-gradient(circle at 50% 35%, rgba(56, 189, 248, 0.03), transparent 70%), #080d16;
+  background: #0b111e;
+  overflow: hidden;
 }
 
-#priceChart {
-  display: block;
+.tv-chart-host {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
-  cursor: crosshair;
 }
 
-.chart-tooltip {
+.tv-ohlc-legend {
   position: absolute;
-  top: 12px;
-  left: 14px;
+  top: 10px;
+  left: 12px;
+  z-index: 5;
   pointer-events: none;
-  background: rgba(14, 21, 34, 0.92);
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 11px;
   display: flex;
-  gap: 12px;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(11, 17, 30, 0.82);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-secondary);
   backdrop-filter: blur(6px);
+}
+
+.tv-ohlc-legend .legend-sym {
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.tv-prediction-hud {
+  position: absolute;
+  left: 12px;
+  bottom: 34px;
+  z-index: 5;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: calc(100% - 105px);
+  padding: 6px 11px;
+  border-radius: 8px;
+  background: rgba(11, 17, 30, 0.9);
+  border: 1px solid var(--border-strong);
+  backdrop-filter: blur(8px);
+  font-size: 11.5px;
+}
+
+.tv-prediction-hud.buy {
+  border-color: var(--buy-border);
+  box-shadow: 0 4px 18px rgba(15, 175, 89, 0.16);
+}
+
+.tv-prediction-hud.sell {
+  border-color: var(--sell-border);
+  box-shadow: 0 4px 18px rgba(255, 68, 79, 0.16);
+}
+
+.hud-pred-badge {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 2px 8px;
+  border-radius: 5px;
+}
+
+.hud-pred-badge.buy {
+  background: var(--buy-bg);
+  color: var(--buy-bright);
+  border: 1px solid var(--buy-border);
+}
+
+.hud-pred-badge.sell {
+  background: var(--sell-bg);
+  color: var(--sell-bright);
+  border: 1px solid var(--sell-border);
+}
+
+.hud-pred-badge.wait {
+  background: var(--wait-bg);
+  color: var(--wait);
+  border: 1px solid var(--wait-border);
+}
+
+.hud-pred-meta {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.hud-pred-reason {
+  color: var(--text-secondary);
+}
+
+.voice-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-root);
+}
+
+.voice-btn.active {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: var(--cyan);
+}
+
+.tv-otc-notice {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.tv-otc-notice strong {
+  color: var(--text-primary);
+  font-size: 15px;
 }
 
 .active-trades-overlay {
   position: absolute;
   top: 12px;
   right: 84px;
+  z-index: 6;
   display: flex;
   flex-direction: column;
   gap: 6px;

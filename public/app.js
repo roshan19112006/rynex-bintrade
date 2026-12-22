@@ -1,4 +1,4 @@
-import { TradingChart } from './chart.js';
+import { TradingViewChartManager } from './tvChart.js';
 import { evaluateBinaryTrade, analyzeMarketSignal } from './shared/indicators.js';
 import { MarketEngine, TradeAccountManager } from './shared/marketEngine.js';
 import { SelfLearningManager } from './shared/selfLearner.js';
@@ -24,14 +24,17 @@ const state = {
   mlStats: null,
   expirySeconds: 60,
   stake: 100,
+  voiceEnabled: false,
+  lastSpokenKey: '',
   signalLog: [],
   lastLoggedSignalKey: ''
 };
 
-const chart = new TradingChart(
-  document.getElementById('priceChart'),
-  document.getElementById('chartTooltip')
-);
+const chart = new TradingViewChartManager({
+  lwcContainer: document.getElementById('tvChartHost'),
+  widgetContainer: document.getElementById('tvWidgetHost'),
+  ohlcLegendEl: document.getElementById('tvOhlcLegend')
+});
 
 // DOM Elements
 const els = {
@@ -88,7 +91,12 @@ const els = {
   ticketReturnVal: document.getElementById('ticketReturnVal'),
   btnBuy: document.getElementById('btnBuy'),
   btnSell: document.getElementById('btnSell'),
-  orderFeedback: document.getElementById('orderFeedback')
+  orderFeedback: document.getElementById('orderFeedback'),
+  tvPredictionHud: document.getElementById('tvPredictionHud'),
+  hudPredBadge: document.getElementById('hudPredBadge'),
+  hudPredMeta: document.getElementById('hudPredMeta'),
+  hudPredReason: document.getElementById('hudPredReason'),
+  btnVoiceToggle: document.getElementById('btnVoiceToggle')
 };
 
 function fmtMoney(n) {
@@ -314,21 +322,66 @@ function renderTicket() {
   els.ticketReturnVal.textContent = fmtMoney(totalReturn);
 }
 
+function speakPrediction(asset, sig, force = false) {
+  if (!asset || !sig || !('speechSynthesis' in window)) return;
+  if (!force && (!state.voiceEnabled || sig.action === 'WAIT')) return;
+
+  const key = `${asset.id}:${sig.action}:${Math.floor(Date.now() / 20000)}`;
+  if (!force && state.lastSpokenKey === key) return;
+  state.lastSpokenKey = key;
+
+  const dirWord = sig.action === 'BUY' ? 'Buy higher' : sig.action === 'SELL' ? 'Sell lower' : 'Wait for setup';
+  const text =
+    sig.action === 'WAIT'
+      ? `${asset.name}. Wait, no high conviction setup.`
+      : `${dirWord} on ${asset.name}. ${sig.confidence} percent confidence, ${sig.suggestedExpiry} seconds expiry.`;
+
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.rate = 1.05;
+    window.speechSynthesis.speak(utter);
+  } catch {
+    // ignore speech permission errors
+  }
+}
+
 function renderChart() {
   const asset = getSelectedAsset();
   if (!asset) return;
   const assetActiveTrades = state.activeTrades.filter((t) => t.assetId === asset.id);
 
   const sig = state.currentSignal || asset.signal;
+  const customModels = localRuntime ? localRuntime.selfLearner.models : null;
+
   chart.setData({
+    assetId: asset.id,
+    symbol: asset.symbol,
     candles: state.candles,
     digits: asset.digits,
     marketType: asset.marketType,
     tfSeconds: state.tfSeconds,
-    expirySeconds: state.expirySeconds,
-    probUp: sig?.ml?.probUp ?? 0.5,
-    activeTrades: assetActiveTrades
+    activeTrades: assetActiveTrades,
+    currentSignal: sig,
+    customModels
   });
+
+  if (sig && els.tvPredictionHud) {
+    const cls = sig.action === 'BUY' ? 'buy' : sig.action === 'SELL' ? 'sell' : 'wait';
+    els.tvPredictionHud.className = `tv-prediction-hud ${cls}`;
+    els.hudPredBadge.className = `hud-pred-badge ${cls}`;
+    els.hudPredBadge.textContent = `PREDICTION: ${sig.strength || sig.action}`;
+
+    const dirProb =
+      sig.ml
+        ? Math.round((sig.action === 'SELL' ? sig.ml.probDown : sig.action === 'BUY' ? sig.ml.probUp : Math.max(sig.ml.probUp, sig.ml.probDown)) * 100)
+        : 50;
+    const tfLabel = state.tfSeconds >= 60 ? `${state.tfSeconds / 60}m` : `${state.tfSeconds}s`;
+    els.hudPredMeta.textContent = `${asset.symbol} (${tfLabel}) • ${sig.confidence}% Conf • ML ${dirProb}% • Exp ${sig.suggestedExpiry}s`;
+    els.hudPredReason.textContent = sig.reasons?.[0] || sig.ml?.setup || '';
+
+    speakPrediction(asset, sig, false);
+  }
 
   // Floating ITM / OTM overlay pills for active trades on current asset
   const now = Date.now();
@@ -553,9 +606,30 @@ function wireEvents() {
     const row = e.target.closest('.asset-row');
     if (!row) return;
     state.selectedAssetId = row.dataset.assetId;
-    chart.animatedClose = null;
-    chart.panOffset = 0;
     fetchCandles(state.selectedAssetId, state.tfSeconds);
+  });
+
+  // Chart Engine Switcher (TradingView Lightweight Charts vs TradingView.com Live)
+  document.getElementById('chartEngineGroup').addEventListener('click', (e) => {
+    const btn = e.target.closest('.tool-btn');
+    if (!btn) return;
+    document.querySelectorAll('#chartEngineGroup .tool-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    chart.setEngineMode(btn.dataset.engine);
+  });
+
+  // Voice Prediction Callout Toggle
+  els.btnVoiceToggle.addEventListener('click', () => {
+    state.voiceEnabled = !state.voiceEnabled;
+    els.btnVoiceToggle.classList.toggle('active', state.voiceEnabled);
+    els.btnVoiceToggle.textContent = state.voiceEnabled ? 'Voice: ON' : 'Voice: OFF';
+    if (state.voiceEnabled) {
+      const asset = getSelectedAsset();
+      const sig = state.currentSignal || asset?.signal;
+      speakPrediction(asset, sig, true);
+    } else if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
   });
 
   // Timeframe buttons
@@ -565,8 +639,6 @@ function wireEvents() {
     document.querySelectorAll('#tfGroup .tool-btn').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     state.tfSeconds = Number(btn.dataset.tf);
-    chart.animatedClose = null;
-    chart.panOffset = 0;
     fetchCandles(state.selectedAssetId, state.tfSeconds);
   });
 

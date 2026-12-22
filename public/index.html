@@ -82,6 +82,14 @@
         <div class="chart-panel panel">
           <div class="chart-toolbar">
             <div class="toolbar-group">
+              <span class="toolbar-label">Chart Engine</span>
+              <div class="btn-group" id="chartEngineGroup">
+                <button class="tool-btn active" data-engine="lwc">TV Chart</button>
+                <button class="tool-btn" data-engine="tvwidget">TV.com Live</button>
+              </div>
+            </div>
+
+            <div class="toolbar-group">
               <span class="toolbar-label">Timeframe</span>
               <div class="btn-group" id="tfGroup">
                 <button class="tool-btn" data-tf="5">5s</button>
@@ -93,7 +101,7 @@
             </div>
 
             <div class="toolbar-group">
-              <span class="toolbar-label">Chart</span>
+              <span class="toolbar-label">Style</span>
               <div class="btn-group" id="chartTypeGroup">
                 <button class="tool-btn active" data-chart-type="candles">Candles</button>
                 <button class="tool-btn" data-chart-type="area">Area</button>
@@ -109,11 +117,23 @@
                 <button id="toggleSignals" class="tool-btn active">Signals</button>
               </div>
             </div>
+
+            <div class="toolbar-group">
+              <button id="btnVoiceToggle" class="tool-btn voice-btn" title="Speak live BUY/SELL predictions aloud">
+                Voice: OFF
+              </button>
+            </div>
           </div>
 
           <div class="chart-wrap" id="chartWrap">
-            <canvas id="priceChart"></canvas>
-            <div id="chartTooltip" class="chart-tooltip hidden"></div>
+            <div id="tvChartHost" class="tv-chart-host"></div>
+            <div id="tvWidgetHost" class="tv-chart-host hidden"></div>
+            <div id="tvOhlcLegend" class="tv-ohlc-legend"></div>
+            <div id="tvPredictionHud" class="tv-prediction-hud wait">
+              <span id="hudPredBadge" class="hud-pred-badge wait">PREDICTION: WAIT</span>
+              <span id="hudPredMeta" class="hud-pred-meta mono">Analyzing live market...</span>
+              <span id="hudPredReason" class="hud-pred-reason">Gathering 1m bars &amp; ML signal</span>
+            </div>
             <div id="activeTradesOverlay" class="active-trades-overlay"></div>
           </div>
         </div>
@@ -354,6 +374,7 @@
     </main>
   </div>
 
+  <script src="./vendor/lightweight-charts.standalone.production.js"></script>
   <script type="module" src="./app.js"></script>
 </body>
 </html>
