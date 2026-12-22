@@ -265,130 +265,117 @@ export function analyzeMarketSignal(candles, marketType = 'LIVE', timeframeSecon
   let stochState = 'NEUTRAL';
 
   if (normalizedMarket === 'LIVE') {
-    // 1. EMA Trend Stack (dominant in Live sessions)
+    // 1. EMA Trend Context (avoid chasing overextended bars; reward pullbacks & fresh turns)
+    const distFromEma21 = (close - e21) / Math.max(close * 0.0005, 1e-8);
     if (e9 > e21 && e21 > e50) {
-      score += 2.4;
-      bullVotes++;
       emaState = 'BUY';
-      reasons.push('EMA 9 > 21 > 50 bullish trend alignment');
+      if (percentB <= 0.65 && rsi <= 60) {
+        score += 1.0;
+        bullVotes++;
+        reasons.push('Bullish EMA 9 > 21 > 50 pullback entry zone');
+      } else {
+        score += 0.3;
+        bullVotes++;
+        reasons.push('EMA 9 > 21 > 50 bullish trend active');
+      }
     } else if (e9 < e21 && e21 < e50) {
-      score -= 2.4;
-      bearVotes++;
       emaState = 'SELL';
-      reasons.push('EMA 9 < 21 < 50 bearish trend alignment');
+      if (percentB >= 0.35 && rsi >= 40) {
+        score -= 1.0;
+        bearVotes++;
+        reasons.push('Bearish EMA 9 < 21 < 50 pullback entry zone');
+      } else {
+        score -= 0.3;
+        bearVotes++;
+        reasons.push('EMA 9 < 21 < 50 bearish trend active');
+      }
     } else if (e9 > e21) {
-      score += 1.2;
-      bullVotes++;
       emaState = 'BUY';
-      reasons.push('EMA 9 crossed above EMA 21');
+      score += 0.4;
+      bullVotes++;
     } else if (e9 < e21) {
-      score -= 1.2;
-      bearVotes++;
       emaState = 'SELL';
-      reasons.push('EMA 9 crossed below EMA 21');
+      score -= 0.4;
+      bearVotes++;
     }
 
     if (prevE9 !== null && prevE21 !== null) {
       if (prevE9 <= prevE21 && e9 > e21) {
-        score += 1.1;
+        score += 0.8;
         reasons.push('Fresh bullish EMA 9/21 crossover');
       } else if (prevE9 >= prevE21 && e9 < e21) {
-        score -= 1.1;
+        score -= 0.8;
         reasons.push('Fresh bearish EMA 9/21 crossover');
       }
     }
 
-    // 2. MACD Momentum (consider both histogram slope and zero-line regime)
+    // 2. MACD Momentum (balanced zero-line + histogram turn)
     const macdEps = Math.abs(macdLine) * 0.04;
-    if ((hist > macdEps && (hist >= prevHist || macdLine > 0)) || (macdLine > 0 && hist >= -macdEps)) {
-      score += hist > macdEps && hist >= prevHist ? 1.7 : 1.2;
+    if (hist > macdEps && hist > prevHist) {
+      score += 0.5;
       bullVotes++;
       macdState = 'BUY';
-      reasons.push('MACD bullish momentum active');
-    } else if ((hist < -macdEps && (hist <= prevHist || macdLine < 0)) || (macdLine < 0 && hist <= macdEps)) {
-      score -= hist < -macdEps && hist <= prevHist ? 1.7 : 1.2;
+    } else if (hist < -macdEps && hist < prevHist) {
+      score -= 0.5;
       bearVotes++;
       macdState = 'SELL';
-      reasons.push('MACD bearish momentum active');
     } else if (macdLine > macdSig) {
-      score += 0.6;
       macdState = 'BUY';
     } else if (macdLine < macdSig) {
-      score -= 0.6;
       macdState = 'SELL';
     }
 
-    // 3. RSI Momentum & Exhaustion Guard
-    if (rsi >= 52 && rsi <= 74 && rsi >= prevRsi - 0.5) {
-      score += 1.4;
+    // 3. RSI Reversal & Exhaustion Filter (real 1m FX/Crypto mean-reverts at extremes)
+    if (rsi <= 34 && (rsi > prevRsi || pattern.bullishRejection || close > candles[lastIdx].open)) {
+      score += 1.2;
       bullVotes++;
       rsiState = 'BUY';
-      reasons.push(`RSI(${rsi.toFixed(1)}) in bullish momentum zone`);
-    } else if (rsi <= 48 && rsi >= 26 && rsi <= prevRsi + 0.5) {
-      score -= 1.4;
+      reasons.push(`RSI(${rsi.toFixed(1)}) oversold rebound setup`);
+    } else if (rsi >= 66 && (rsi < prevRsi || pattern.bearishRejection || close < candles[lastIdx].open)) {
+      score -= 1.2;
       bearVotes++;
       rsiState = 'SELL';
-      reasons.push(`RSI(${rsi.toFixed(1)}) in bearish momentum zone`);
-    } else if (rsi > 76) {
-      // Exhaustion zone: if meaningfully turning down, bearish; otherwise dampen chasing top
-      if ((rsi < prevRsi - 1.0 && close < closes[prevIdx]) || pattern.bearishRejection) {
-        score -= 1.5;
-        bearVotes++;
-        rsiState = 'SELL';
-        reasons.push(`RSI(${rsi.toFixed(1)}) overbought exhaustion`);
-      } else {
-        score -= 0.3;
-        rsiState = 'NEUTRAL';
-        reasons.push(`RSI(${rsi.toFixed(1)}) overbought — caution chasing`);
-      }
-    } else if (rsi < 24) {
-      // Exhaustion zone: if meaningfully turning up, bullish; otherwise dampen chasing bottom
-      if ((rsi > prevRsi + 1.0 && close > closes[prevIdx]) || pattern.bullishRejection) {
-        score += 1.5;
-        bullVotes++;
-        rsiState = 'BUY';
-        reasons.push(`RSI(${rsi.toFixed(1)}) oversold rebound zone`);
-      } else {
-        score += 0.3;
-        rsiState = 'NEUTRAL';
-        reasons.push(`RSI(${rsi.toFixed(1)}) oversold — caution selling bottom`);
-      }
+      reasons.push(`RSI(${rsi.toFixed(1)}) overbought rejection setup`);
+    } else if (rsi >= 50 && rsi <= 62 && distFromEma21 < 2.2) {
+      score += 0.35;
+      bullVotes++;
+      rsiState = 'BUY';
+    } else if (rsi <= 50 && rsi >= 38 && distFromEma21 > -2.2) {
+      score -= 0.35;
+      bearVotes++;
+      rsiState = 'SELL';
     }
 
-    // 4. Bollinger Position
-    if (close > bbMid && percentB <= 0.96) {
-      score += 0.9;
+    // 4. Bollinger Band Support/Resistance Rejection
+    if (percentB <= 0.14 && (close > candles[lastIdx].open || pattern.bullishRejection)) {
+      score += 1.0;
       bullVotes++;
       bbState = 'BUY';
-    } else if (close < bbMid && percentB >= 0.04) {
-      score -= 0.9;
+      reasons.push('Lower Bollinger Band rejection');
+    } else if (percentB >= 0.86 && (close < candles[lastIdx].open || pattern.bearishRejection)) {
+      score -= 1.0;
       bearVotes++;
       bbState = 'SELL';
-    } else if (percentB > 1.05 && hist < prevHist) {
-      score -= 0.8;
-      bbState = 'SELL';
-      reasons.push('Price overextended above Upper Bollinger Band');
-    } else if (percentB < -0.05 && hist > prevHist) {
-      score += 0.8;
+      reasons.push('Upper Bollinger Band rejection');
+    } else if (close > bbMid && percentB <= 0.72) {
       bbState = 'BUY';
-      reasons.push('Price overextended below Lower Bollinger Band');
+    } else if (close < bbMid && percentB >= 0.28) {
+      bbState = 'SELL';
     }
 
-    // 5. Stochastic Confirmation (avoid entering into active mid-zone pullback)
-    if (k > d + 1 && k < 84) {
-      score += 0.9;
+    // 5. Stochastic Confirmation
+    if (k < 30 && k > d + 1.5) {
+      score += 0.6;
       bullVotes++;
       stochState = 'BUY';
-    } else if (k < d - 1 && k > 16) {
-      score -= 0.9;
+    } else if (k > 70 && k < d - 1.5) {
+      score -= 0.6;
       bearVotes++;
       stochState = 'SELL';
-    } else if (k < d - 4 && k < 75 && e9 > e21) {
-      score -= 1.1;
-      stochState = 'SELL';
-    } else if (k > d + 4 && k > 25 && e9 < e21) {
-      score += 1.1;
+    } else if (k > d + 1) {
       stochState = 'BUY';
+    } else if (k < d - 1) {
+      stochState = 'SELL';
     }
   } else {
     // OTC MARKET ENGINE: Confirmed Mean-Reversion + Clean Mid-Channel Momentum
@@ -526,36 +513,41 @@ export function analyzeMarketSignal(candles, marketType = 'LIVE', timeframeSecon
   let mlState = 'NEUTRAL';
   let srMeta = null;
 
+  const isLive = normalizedMarket === 'LIVE';
   if (mlSnap && mlBundle?.model) {
     const mlOut = forwardMLP(mlBundle.model, mlSnap.features);
     probUp = mlOut.probUp;
-    const mlEdge = (probUp - 0.5) * 6.5;
+    const mlEdge = (probUp - 0.5) * (isLive ? 32 : 6.5);
     score += mlEdge;
 
-    if (probUp >= 0.60) {
+    const mlHi = isLive ? 0.54 : 0.60;
+    const mlLo = 1 - mlHi;
+    if (probUp >= mlHi) {
       bullVotes++;
       mlState = 'BUY';
-    } else if (probUp <= 0.40) {
+    } else if (probUp <= mlLo) {
       bearVotes++;
       mlState = 'SELL';
     }
 
     const { sr, candleMeta } = mlSnap;
+    const bounceWeight = isLive ? 1.0 : 1.5;
+    const breakoutWeight = isLive ? 0.9 : 1.6;
 
     if (candleMeta.bounceUp) {
-      score += 1.5;
+      score += bounceWeight;
       bullVotes++;
       reasons.unshift('Support range bounce confirmed');
     } else if (candleMeta.bounceDown) {
-      score -= 1.5;
+      score -= bounceWeight;
       bearVotes++;
       reasons.unshift('Resistance range bounce confirmed');
     } else if (candleMeta.breakoutUp) {
-      score += 1.6;
+      score += breakoutWeight;
       bullVotes++;
       reasons.unshift('Clean bullish breakout above resistance');
     } else if (candleMeta.breakoutDown) {
-      score -= 1.6;
+      score -= breakoutWeight;
       bearVotes++;
       reasons.unshift('Clean bearish breakdown below support');
     }
@@ -585,6 +577,20 @@ export function analyzeMarketSignal(candles, marketType = 'LIVE', timeframeSecon
     action = 'WAIT';
     strength = 'CHOPPY / WAIT';
     reasons.unshift('Choppy / indecisive bars detected — sitting out');
+  } else if (isLive) {
+    if (probUp >= 0.555 && score >= 2.6) {
+      action = 'BUY';
+      strength = 'STRONG BUY';
+    } else if (probUp >= 0.535 && score >= 1.5) {
+      action = 'BUY';
+      strength = 'BUY';
+    } else if (probUp <= 0.445 && score <= -2.6) {
+      action = 'SELL';
+      strength = 'STRONG SELL';
+    } else if (probUp <= 0.465 && score <= -1.5) {
+      action = 'SELL';
+      strength = 'SELL';
+    }
   } else if (score >= 4.2 && probUp >= 0.54) {
     action = 'BUY';
     strength = 'STRONG BUY';
@@ -613,7 +619,7 @@ export function analyzeMarketSignal(candles, marketType = 'LIVE', timeframeSecon
   const suggestedExpiry =
     normalizedMarket === 'OTC'
       ? Math.min(120, Math.max(30, timeframeSeconds * 2))
-      : Math.min(300, Math.max(60, timeframeSeconds * 4));
+      : Math.min(300, Math.max(60, timeframeSeconds));
 
   if (reasons.length === 0) {
     reasons.push('Mixed indicator & ML signals — waiting for clearer edge');

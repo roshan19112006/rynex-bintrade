@@ -127,7 +127,8 @@ export class SelfLearningManager {
       const lastMs = this.lastSampleMsByAsset.get(assetId) ?? 0;
       if (nowMs - lastMs < this.sampleIntervalMs) continue;
 
-      const candles = engine.getCandles(assetId, 15);
+      const tf = state.asset.marketType === 'OTC' ? 15 : 60;
+      const candles = engine.getCandles(assetId, tf);
       const snap = extractFeatureSnapshot(candles);
       if (!snap) continue;
 
@@ -166,7 +167,8 @@ export class SelfLearningManager {
       const bundle = this.models[item.key];
 
       // Track pre-update live prediction accuracy (skip ultra-choppy indecisive bars)
-      if (!item.isChoppy && Math.abs(item.probUp - 0.5) >= 0.08) {
+      const evalMargin = item.key === 'live' ? 0.035 : 0.08;
+      if (!item.isChoppy && Math.abs(item.probUp - 0.5) >= evalMargin) {
         const pred = item.probUp >= 0.5 ? 1 : 0;
         branch.recentOutcomes.push(pred === label);
         if (branch.recentOutcomes.length > 200) branch.recentOutcomes.shift();
@@ -221,7 +223,8 @@ export class SelfLearningManager {
     if (branch.recentOutcomes.length >= 35) {
       const wins = branch.recentOutcomes.filter(Boolean).length;
       const acc = (wins / branch.recentOutcomes.length) * 100;
-      if (acc >= 70) {
+      const promoAcc = key === 'live' ? 58 : 70;
+      if (acc >= promoAcc) {
         branch.checkpoint = clone(bundle.model);
       } else if (acc < 52) {
         bundle.model = clone(branch.checkpoint);

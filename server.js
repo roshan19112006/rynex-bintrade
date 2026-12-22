@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MarketEngine, TradeAccountManager } from './shared/marketEngine.js';
 import { SelfLearningManager } from './shared/selfLearner.js';
+import { fetchLiveMarketSnapshot } from './shared/liveFeed.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -71,6 +72,34 @@ function safeStaticPath(urlPath) {
   return resolved;
 }
 
+const liveCache = {
+  tickerData: null,
+  tickerAt: 0,
+  historyData: null,
+  historyAt: 0
+};
+
+async function getCachedLiveMarket(includeHistory) {
+  const now = Date.now();
+  if (includeHistory && liveCache.historyData && now - liveCache.historyAt < 15000) {
+    return liveCache.historyData;
+  }
+  if (!includeHistory && liveCache.tickerData && now - liveCache.tickerAt < 1000) {
+    return liveCache.tickerData;
+  }
+  const snap = await fetchLiveMarketSnapshot({ includeHistory, timeoutMs: 5000 });
+  if (snap.ok) {
+    if (includeHistory) {
+      liveCache.historyData = snap;
+      liveCache.historyAt = now;
+    } else {
+      liveCache.tickerData = snap;
+      liveCache.tickerAt = now;
+    }
+  }
+  return snap;
+}
+
 function createRequestHandler({
   engine,
   account,
@@ -87,10 +116,20 @@ function createRequestHandler({
       return sendJson(res, 200, { ok: true, brand: 'Rynex BinTrade', mode });
     }
 
+    if (req.method === 'GET' && pathname === '/api/live-market') {
+      const includeHistory = urlObj.searchParams.get('history') === '1';
+      try {
+        const snapshot = await getCachedLiveMarket(includeHistory);
+        return sendJson(res, 200, snapshot);
+      } catch (err) {
+        return sendJson(res, 200, { ok: false, error: err.message, assets: {} });
+      }
+    }
+
     if (req.method === 'GET' && pathname === '/api/bootstrap') {
-      const assetId = urlObj.searchParams.get('assetId') || 'EURUSD-OTC';
-      const tf = Math.max(5, Number(urlObj.searchParams.get('tf')) || 15);
-      const markets = engine.getAllSnapshots(15);
+      const assetId = urlObj.searchParams.get('assetId') || 'BTCUSD-LIVE';
+      const tf = Math.max(5, Number(urlObj.searchParams.get('tf')) || 60);
+      const markets = engine.getAllSnapshots(null);
       const candles = engine.getCandles(assetId, tf);
       const signal = engine.getSignal(assetId, tf);
       return sendJson(res, 200, {
@@ -186,7 +225,8 @@ function createRequestHandler({
 
 export function createAppServer({
   tickIntervalMs = 1000,
-  persistencePath = path.join(__dirname, 'shared', 'liveModelState.json')
+  persistencePath = path.join(__dirname, 'shared', 'liveModelState.json'),
+  enableLiveFeed = true
 } = {}) {
   const storage = persistencePath
     ? {
@@ -205,6 +245,33 @@ export function createAppServer({
       res.write(payload);
     }
   };
+
+  let livePollInFlight = false;
+  let liveHistoryLoaded = false;
+  let livePollTimer = null;
+
+  if (enableLiveFeed) {
+    const pollLive = async (withHistory) => {
+      if (livePollInFlight) return;
+      livePollInFlight = true;
+      try {
+        const snap = await fetchLiveMarketSnapshot({ includeHistory: withHistory, timeoutMs: 5000 });
+        if (snap.ok) {
+          engine.syncLiveSnapshot(snap);
+          if (withHistory) liveHistoryLoaded = true;
+        }
+      } catch {
+        // non-fatal transient feed error
+      } finally {
+        livePollInFlight = false;
+      }
+    };
+
+    pollLive(true);
+    livePollTimer = setInterval(() => {
+      pollLive(!liveHistoryLoaded);
+    }, 2500);
+  }
 
   const ticker = setInterval(() => {
     const now = Date.now();
@@ -233,6 +300,7 @@ export function createAppServer({
 
   server.on('close', () => {
     clearInterval(ticker);
+    if (livePollTimer) clearInterval(livePollTimer);
     selfLearner.saveState();
     for (const res of sseClients) {
       res.end();

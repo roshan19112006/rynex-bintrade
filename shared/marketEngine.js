@@ -155,8 +155,15 @@ export function roundPrice(value, digits) {
   return Math.round(value * factor) / factor;
 }
 
-export function getSessionLabel(asset, nowMs = Date.now()) {
+export function defaultTfForMarket(asset) {
+  return asset?.marketType === 'OTC' ? 15 : 60;
+}
+
+export function getSessionLabel(asset, nowMs = Date.now(), state = null) {
   if (asset.marketType === 'OTC') return 'OTC 24/7';
+  if (state?.feedSource && state.feedSource !== 'SIM') {
+    return `LIVE • ${state.feedSource}`;
+  }
   if (asset.alwaysOpen) return 'LIVE 24/7';
 
   const d = new Date(nowMs);
@@ -193,10 +200,14 @@ export class MarketEngine {
   initAllMarkets() {
     const nowSec = Math.floor(Date.now() / 1000);
     for (const asset of ASSETS) {
+      const defaultTf = defaultTfForMarket(asset);
       const state = {
         asset,
         price: asset.basePrice,
         open24h: asset.basePrice,
+        feedSource: 'SIM',
+        lastLiveSyncMs: 0,
+        baseCandles1m: [],
         trendBias: (Math.random() < 0.5 ? 1 : -1) * asset.volatility * 0.22,
         lastDelta: 0,
         regimePhase: Math.random() * Math.PI * 2,
@@ -207,8 +218,13 @@ export class MarketEngine {
       };
       this.seedHistory(state, nowSec, 2400);
       state.open24h = state.ticks[0]?.price ?? asset.basePrice;
-      this.rebuildCandles(state, 15);
-      state.signal = analyzeMarketSignal(state.candlesByTf.get(15), asset.marketType, 15, this.mlModels);
+      this.rebuildCandles(state, defaultTf);
+      state.signal = analyzeMarketSignal(
+        state.candlesByTf.get(defaultTf),
+        asset.marketType,
+        defaultTf,
+        this.mlModels
+      );
       this.states.set(asset.id, state);
     }
   }
@@ -260,38 +276,140 @@ export class MarketEngine {
     const updates = [];
 
     for (const state of this.states.values()) {
-      const lastTick = state.ticks[state.ticks.length - 1];
-      const stepVol = state.asset.volatility * 0.45;
-      const nextPrice = this.nextPriceStep(state, state.price, stepVol, nowSec);
-      state.price = nextPrice;
+      const defaultTf = defaultTfForMarket(state.asset);
+      const isLiveSynced =
+        state.feedSource !== 'SIM' && nowMs - state.lastLiveSyncMs < 90000;
 
-      if (lastTick && lastTick.time === nowSec) {
-        lastTick.price = nextPrice;
-      } else {
-        state.ticks.push({ time: nowSec, price: nextPrice });
-        if (state.ticks.length > 3600) {
-          state.ticks.shift();
+      let nextPrice = state.price;
+      if (!isLiveSynced) {
+        if (state.feedSource !== 'SIM') {
+          state.feedSource = 'SIM';
+        }
+        const stepVol = state.asset.volatility * 0.45;
+        nextPrice = this.nextPriceStep(state, state.price, stepVol, nowSec);
+        state.price = nextPrice;
+
+        const lastTick = state.ticks[state.ticks.length - 1];
+        if (lastTick && lastTick.time === nowSec) {
+          lastTick.price = nextPrice;
+        } else {
+          state.ticks.push({ time: nowSec, price: nextPrice });
+          if (state.ticks.length > 3600) state.ticks.shift();
         }
       }
 
-      // Refresh cached 15s candles & primary signal
-      this.updateCandlesWithTick(state, 15, { time: nowSec, price: nextPrice });
-      const candles15 = state.candlesByTf.get(15);
-      state.signal = analyzeMarketSignal(candles15, state.asset.marketType, 15, this.mlModels);
+      // Advance active timeframe buckets cleanly (real price stays intact for live feeds)
+      this.updateCandlesWithTick(state, defaultTf, { time: nowSec, price: nextPrice });
+      const candles = state.candlesByTf.get(defaultTf);
+      state.signal = analyzeMarketSignal(candles, state.asset.marketType, defaultTf, this.mlModels);
 
-      updates.push(this.getAssetSnapshot(state.asset.id, 15, nowMs));
+      updates.push(this.getAssetSnapshot(state.asset.id, defaultTf, nowMs));
     }
 
     return updates;
   }
 
-  injectExternalPrice(assetId, rawPrice, nowMs = Date.now()) {
+  syncLiveSnapshot(snapshot, nowMs = Date.now()) {
+    if (!snapshot || !snapshot.assets) return [];
+    const nowSec = Math.floor(nowMs / 1000);
+    const updatedIds = [];
+
+    for (const [assetId, info] of Object.entries(snapshot.assets)) {
+      const state = this.states.get(assetId);
+      if (!state || !info || !Number.isFinite(info.price) || info.price <= 0) continue;
+
+      const digits = state.asset.digits;
+      const roundedPrice = roundPrice(info.price, digits);
+      state.price = roundedPrice;
+      if (Number.isFinite(info.open24h) && info.open24h > 0) {
+        state.open24h = roundPrice(info.open24h, digits);
+      }
+      state.feedSource = info.source || 'LIVE FEED';
+      state.lastLiveSyncMs = nowMs;
+
+      if (Array.isArray(info.candles) && info.candles.length >= 20) {
+        const cleaned = info.candles.slice(-240).map((c) => ({
+          time: Math.floor(Number(c.time) / 60) * 60,
+          open: roundPrice(c.open, digits),
+          high: roundPrice(c.high, digits),
+          low: roundPrice(c.low, digits),
+          close: roundPrice(c.close, digits)
+        }));
+        state.baseCandles1m = cleaned;
+
+        // Convert historical 1m OHLC bars into ordered intra-minute ticks for sub-1m charts
+        const ticks = [];
+        for (const bar of cleaned) {
+          const t0 = bar.time;
+          const bull = bar.close >= bar.open;
+          ticks.push({ time: t0, price: bar.open });
+          ticks.push({ time: t0 + 15, price: bull ? bar.low : bar.high });
+          ticks.push({ time: t0 + 30, price: bull ? bar.high : bar.low });
+          ticks.push({ time: t0 + 45, price: bar.close });
+        }
+        if (ticks.length === 0 || ticks[ticks.length - 1].time < nowSec) {
+          ticks.push({ time: nowSec, price: roundedPrice });
+        } else {
+          ticks[ticks.length - 1].price = roundedPrice;
+        }
+        state.ticks = ticks.slice(-3600);
+        state.candlesByTf.clear();
+        this.rebuildCandles(state, 60);
+      } else {
+        const lastTick = state.ticks[state.ticks.length - 1];
+        if (lastTick && lastTick.time === nowSec) {
+          lastTick.price = roundedPrice;
+        } else {
+          state.ticks.push({ time: nowSec, price: roundedPrice });
+          if (state.ticks.length > 3600) state.ticks.shift();
+        }
+
+        // Keep baseCandles1m current with real-time ticks
+        if (state.baseCandles1m.length > 0) {
+          const bucket1m = Math.floor(nowSec / 60) * 60;
+          const lastBar = state.baseCandles1m[state.baseCandles1m.length - 1];
+          if (lastBar.time === bucket1m) {
+            if (roundedPrice > lastBar.high) lastBar.high = roundedPrice;
+            if (roundedPrice < lastBar.low) lastBar.low = roundedPrice;
+            lastBar.close = roundedPrice;
+          } else if (bucket1m > lastBar.time) {
+            const open = lastBar.close;
+            state.baseCandles1m.push({
+              time: bucket1m,
+              open,
+              high: Math.max(open, roundedPrice),
+              low: Math.min(open, roundedPrice),
+              close: roundedPrice
+            });
+            if (state.baseCandles1m.length > 260) state.baseCandles1m.shift();
+          }
+        }
+
+        for (const tf of state.candlesByTf.keys()) {
+          this.updateCandlesWithTick(state, tf, { time: nowSec, price: roundedPrice });
+        }
+      }
+
+      const defaultTf = defaultTfForMarket(state.asset);
+      const candles = this.getCandles(assetId, defaultTf);
+      state.signal = analyzeMarketSignal(candles, state.asset.marketType, defaultTf, this.mlModels);
+      updatedIds.push(assetId);
+    }
+
+    return updatedIds;
+  }
+
+  injectExternalPrice(assetId, rawPrice, nowMs = Date.now(), sourceLabel = null) {
     const state = this.states.get(assetId);
     if (!state || !Number.isFinite(rawPrice) || rawPrice <= 0) return null;
 
     const nowSec = Math.floor(nowMs / 1000);
     const rounded = roundPrice(rawPrice, state.asset.digits);
     state.price = rounded;
+    if (sourceLabel) {
+      state.feedSource = sourceLabel;
+      state.lastLiveSyncMs = nowMs;
+    }
     const lastTick = state.ticks[state.ticks.length - 1];
     if (lastTick && lastTick.time === nowSec) {
       lastTick.price = rounded;
@@ -300,33 +418,77 @@ export class MarketEngine {
       if (state.ticks.length > 3600) state.ticks.shift();
     }
 
+    if (state.baseCandles1m.length > 0) {
+      const bucket1m = Math.floor(nowSec / 60) * 60;
+      const lastBar = state.baseCandles1m[state.baseCandles1m.length - 1];
+      if (lastBar.time === bucket1m) {
+        if (rounded > lastBar.high) lastBar.high = rounded;
+        if (rounded < lastBar.low) lastBar.low = rounded;
+        lastBar.close = rounded;
+      } else if (bucket1m > lastBar.time) {
+        const open = lastBar.close;
+        state.baseCandles1m.push({
+          time: bucket1m,
+          open,
+          high: Math.max(open, rounded),
+          low: Math.min(open, rounded),
+          close: rounded
+        });
+        if (state.baseCandles1m.length > 260) state.baseCandles1m.shift();
+      }
+    }
+
     for (const tf of state.candlesByTf.keys()) {
       this.updateCandlesWithTick(state, tf, { time: nowSec, price: rounded });
     }
-    const candles = state.candlesByTf.get(15) || this.getCandles(assetId, 15);
-    state.signal = analyzeMarketSignal(candles, state.asset.marketType, 15, this.mlModels);
-    return this.getAssetSnapshot(assetId, 15, nowMs);
+    const defaultTf = defaultTfForMarket(state.asset);
+    const candles = state.candlesByTf.get(defaultTf) || this.getCandles(assetId, defaultTf);
+    state.signal = analyzeMarketSignal(candles, state.asset.marketType, defaultTf, this.mlModels);
+    return this.getAssetSnapshot(assetId, defaultTf, nowMs);
   }
 
   rebuildCandles(state, tfSeconds) {
     const map = new Map();
-    for (const tick of state.ticks) {
-      const bucket = Math.floor(tick.time / tfSeconds) * tfSeconds;
-      const existing = map.get(bucket);
-      if (!existing) {
-        map.set(bucket, {
-          time: bucket,
-          open: tick.price,
-          high: tick.price,
-          low: tick.price,
-          close: tick.price
-        });
-      } else {
-        if (tick.price > existing.high) existing.high = tick.price;
-        if (tick.price < existing.low) existing.low = tick.price;
-        existing.close = tick.price;
+
+    // Preserve exact real 1m OHLC history when timeframe >= 60s
+    if (state.baseCandles1m.length > 0 && tfSeconds >= 60) {
+      for (const bar of state.baseCandles1m) {
+        const bucket = Math.floor(bar.time / tfSeconds) * tfSeconds;
+        const existing = map.get(bucket);
+        if (!existing) {
+          map.set(bucket, {
+            time: bucket,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close
+          });
+        } else {
+          if (bar.high > existing.high) existing.high = bar.high;
+          if (bar.low < existing.low) existing.low = bar.low;
+          existing.close = bar.close;
+        }
+      }
+    } else {
+      for (const tick of state.ticks) {
+        const bucket = Math.floor(tick.time / tfSeconds) * tfSeconds;
+        const existing = map.get(bucket);
+        if (!existing) {
+          map.set(bucket, {
+            time: bucket,
+            open: tick.price,
+            high: tick.price,
+            low: tick.price,
+            close: tick.price
+          });
+        } else {
+          if (tick.price > existing.high) existing.high = tick.price;
+          if (tick.price < existing.low) existing.low = tick.price;
+          existing.close = tick.price;
+        }
       }
     }
+
     const candles = Array.from(map.values()).slice(-180);
     state.candlesByTf.set(tfSeconds, candles);
     return candles;
@@ -373,12 +535,16 @@ export class MarketEngine {
     return analyzeMarketSignal(candles, state.asset.marketType, tfSeconds, this.mlModels);
   }
 
-  getAssetSnapshot(assetId, tfSeconds = 15, nowMs = Date.now()) {
+  getAssetSnapshot(assetId, tfSeconds = null, nowMs = Date.now()) {
     const state = this.states.get(assetId);
     if (!state) return null;
     const { asset, price, open24h } = state;
+    const effectiveTf = tfSeconds || defaultTfForMarket(asset);
     const changePct = open24h ? ((price - open24h) / open24h) * 100 : 0;
-    const signal = tfSeconds === 15 && state.signal ? state.signal : this.getSignal(assetId, tfSeconds);
+    const signal =
+      effectiveTf === defaultTfForMarket(asset) && state.signal
+        ? state.signal
+        : this.getSignal(assetId, effectiveTf);
 
     return {
       id: asset.id,
@@ -390,12 +556,13 @@ export class MarketEngine {
       digits: asset.digits,
       price,
       changePct: Number(changePct.toFixed(3)),
-      session: getSessionLabel(asset, nowMs),
+      feedSource: state.feedSource,
+      session: getSessionLabel(asset, nowMs, state),
       signal
     };
   }
 
-  getAllSnapshots(tfSeconds = 15, nowMs = Date.now()) {
+  getAllSnapshots(tfSeconds = null, nowMs = Date.now()) {
     return ASSETS.map((a) => this.getAssetSnapshot(a.id, tfSeconds, nowMs));
   }
 }

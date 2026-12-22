@@ -3,7 +3,7 @@ import { evaluateBinaryTrade, analyzeMarketSignal } from './shared/indicators.js
 import { MarketEngine, TradeAccountManager } from './shared/marketEngine.js';
 import { SelfLearningManager } from './shared/selfLearner.js';
 
-const STORAGE_ML_KEY = 'rynex_bintrade_ml_state_v1';
+const STORAGE_ML_KEY = 'rynex_bintrade_ml_state_v2';
 const STORAGE_ACCT_KEY = 'rynex_bintrade_acct_v1';
 
 let localRuntime = null;
@@ -11,8 +11,8 @@ let localRuntime = null;
 const state = {
   runtimeMode: 'node', // 'node' | 'vercel'
   markets: [],
-  selectedAssetId: 'EURUSD-OTC',
-  tfSeconds: 15,
+  selectedAssetId: 'BTCUSD-LIVE',
+  tfSeconds: 60,
   filterType: 'ALL',
   searchQuery: '',
   accountType: 'DEMO',
@@ -720,7 +720,8 @@ function handleTickPayload(payload) {
     }
 
     const customModels = localRuntime ? localRuntime.selfLearner.models : null;
-    if (state.tfSeconds === 15 && asset.signal) {
+    const defaultAssetTf = asset.marketType === 'OTC' ? 15 : 60;
+    if (state.tfSeconds === defaultAssetTf && asset.signal) {
       state.currentSignal = asset.signal;
     } else if (state.candles.length >= 40) {
       state.currentSignal = analyzeMarketSignal(state.candles, asset.marketType, state.tfSeconds, customModels);
@@ -737,13 +738,22 @@ function handleTickPayload(payload) {
 
 function connectStream() {
   const es = new EventSource('/api/stream');
+  let historyResynced = false;
 
   es.addEventListener('connected', () => {
-    els.feedStatusText.textContent = 'STREAM CONNECTED';
+    els.feedStatusText.textContent = 'LIVE FEED CONNECTED';
   });
 
   es.addEventListener('tick', (evt) => {
-    handleTickPayload(JSON.parse(evt.data));
+    const payload = JSON.parse(evt.data);
+    if (!historyResynced) {
+      const selected = (payload.markets || []).find((m) => m.id === state.selectedAssetId);
+      if (selected?.feedSource && selected.feedSource !== 'SIM') {
+        historyResynced = true;
+        fetchCandles(state.selectedAssetId, state.tfSeconds);
+      }
+    }
+    handleTickPayload(payload);
   });
 
   es.onerror = () => {
@@ -783,9 +793,9 @@ function startVercelClientRuntime() {
   }
 
   localRuntime = { selfLearner, engine, account };
-  els.feedStatusText.textContent = 'VERCEL LIVE ENGINE';
+  els.feedStatusText.textContent = 'SYNCING LIVE MARKET...';
 
-  state.markets = engine.getAllSnapshots(15);
+  state.markets = engine.getAllSnapshots(null);
   state.candles = [...engine.getCandles(state.selectedAssetId, state.tfSeconds)];
   state.currentSignal = engine.getSignal(state.selectedAssetId, state.tfSeconds);
   const acctState = account.getState();
@@ -794,6 +804,39 @@ function startVercelClientRuntime() {
   state.history = acctState.history;
   state.mlStats = selfLearner.getStats();
   renderAll();
+
+  let pollInFlight = false;
+  let historySynced = false;
+
+  const pullLiveMarket = async (withHistory) => {
+    if (pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const res = await fetch(`/api/live-market${withHistory ? '?history=1' : ''}`);
+      if (!res.ok) return;
+      const snap = await res.json();
+      if (snap?.ok) {
+        engine.syncLiveSnapshot(snap);
+        if (withHistory) {
+          historySynced = true;
+          state.candles = [...engine.getCandles(state.selectedAssetId, state.tfSeconds)];
+          state.currentSignal = engine.getSignal(state.selectedAssetId, state.tfSeconds);
+        }
+        els.feedStatusText.textContent = 'LIVE MARKET FEED';
+        state.markets = engine.getAllSnapshots(null);
+        renderAll();
+      }
+    } catch {
+      // keep existing candles on transient network failure
+    } finally {
+      pollInFlight = false;
+    }
+  };
+
+  pullLiveMarket(true);
+  setInterval(() => {
+    pullLiveMarket(!historySynced);
+  }, 2500);
 
   setInterval(() => {
     const now = Date.now();

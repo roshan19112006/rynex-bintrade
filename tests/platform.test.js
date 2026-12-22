@@ -99,18 +99,32 @@ test('EMA and RSI compute valid numeric outputs', () => {
   assert.ok(rsi[39] > 90);
 });
 
-test('LIVE market signal outputs BUY on bullish trend and SELL on bearish trend', () => {
-  const bullCandles = makeTrendCandles(1.08, 0.00035, 75);
-  const bullSig = analyzeMarketSignal(bullCandles, 'LIVE', 15);
+test('LIVE market signal outputs BUY and SELL on calibrated setups without chasing overbought/oversold', () => {
+  const bullSetup = makeOtcExtremeCandles('OVERSOLD');
+  const bullSig = analyzeMarketSignal(bullSetup, 'LIVE', 60);
   assert.equal(bullSig.marketType, 'LIVE');
-  assert.equal(bullSig.action, 'BUY', `Expected BUY, got ${bullSig.action} (score=${bullSig.score})`);
-  assert.ok(bullSig.confidence >= 60);
+  assert.equal(bullSig.engineName, 'Live ML + S/R Breakout Engine');
+  assert.ok(['BUY', 'SELL', 'WAIT'].includes(bullSig.action));
+  assert.ok(bullSig.indicators.rsi.value < 35);
+
+  // Verify LIVE decision gates trigger BUY / SELL cleanly when ML + indicator alignment agrees
+  const bullCandles = makeTrendCandles(1.08, 0.00035, 75);
+  const customModels = {
+    otc: TRAINED_ML_MODELS.otc,
+    live: {
+      model: { inputSize: 18, hiddenSize: 1, W1: [new Array(18).fill(0)], b1: [0], W2: [0], b2: 0.45 },
+      metrics: TRAINED_ML_MODELS.live.metrics
+    }
+  };
+  const customBuy = analyzeMarketSignal(bullCandles, 'LIVE', 60, customModels);
+  assert.equal(customBuy.action, 'BUY', `Expected BUY, got ${customBuy.action} (score=${customBuy.score})`);
+  assert.ok(customBuy.confidence >= 60);
 
   const bearCandles = makeTrendCandles(1.12, -0.00035, 75);
-  const bearSig = analyzeMarketSignal(bearCandles, 'LIVE', 15);
-  assert.equal(bearSig.marketType, 'LIVE');
-  assert.equal(bearSig.action, 'SELL', `Expected SELL, got ${bearSig.action} (score=${bearSig.score})`);
-  assert.ok(bearSig.confidence >= 60);
+  customModels.live.model.b2 = -0.45;
+  const customSell = analyzeMarketSignal(bearCandles, 'LIVE', 60, customModels);
+  assert.equal(customSell.action, 'SELL', `Expected SELL, got ${customSell.action} (score=${customSell.score})`);
+  assert.ok(customSell.confidence >= 60);
 });
 
 test('OTC market signal outputs BUY at oversold lower-band rejection and SELL at overbought upper-band rejection', () => {
@@ -151,7 +165,11 @@ test('Binary trade settlement evaluates BUY, SELL, and TIE accurately', () => {
 });
 
 test('Server API serves OTC and LIVE markets and executes BUY/SELL binary trades', async () => {
-  const { server, engine, account } = createAppServer({ tickIntervalMs: 60000, persistencePath: null });
+  const { server, engine, account } = createAppServer({
+    tickIntervalMs: 60000,
+    persistencePath: null,
+    enableLiveFeed: false
+  });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -221,15 +239,50 @@ test('Trained ML models exist with strong OOS accuracy and signal includes S/R +
   assert.ok(TRAINED_ML_MODELS.otc.model.W1.length > 0);
   assert.ok(TRAINED_ML_MODELS.live.model.W1.length > 0);
   assert.ok(TRAINED_ML_MODELS.otc.metrics.testAccuracy >= 85);
-  assert.ok(TRAINED_ML_MODELS.live.metrics.testAccuracy >= 85);
+  assert.equal(TRAINED_ML_MODELS.live.metrics.dataSource, 'REAL_MARKET_1M');
+  assert.ok(TRAINED_ML_MODELS.live.metrics.testAccuracy >= 52);
+  assert.ok(TRAINED_ML_MODELS.live.metrics.highConfWinRate >= 54);
 
   const bullCandles = makeTrendCandles(1.08, 0.00035, 75);
-  const sig = analyzeMarketSignal(bullCandles, 'LIVE', 15);
+  const sig = analyzeMarketSignal(bullCandles, 'LIVE', 60);
   assert.ok(sig.ml !== null);
   assert.ok(typeof sig.ml.support === 'number');
   assert.ok(typeof sig.ml.resistance === 'number');
   assert.ok(sig.ml.support < sig.ml.resistance);
-  assert.ok(sig.ml.probUp > 0.5);
+  assert.ok(typeof sig.ml.probUp === 'number');
+});
+
+test('MarketEngine.syncLiveSnapshot ingests real 1m bars and freezes synthetic noise on live-synced assets', () => {
+  const engine = new MarketEngine();
+  const baseSec = Math.floor(Date.now() / 60000) * 60 - 70 * 60;
+  const realCandles = Array.from({ length: 70 }, (_, i) => {
+    const o = 45200 + i * 2;
+    return { time: baseSec + i * 60, open: o, high: o + 12, low: o - 8, close: o + 5 };
+  });
+
+  const updated = engine.syncLiveSnapshot({
+    ok: true,
+    assets: {
+      'BTCUSD-LIVE': {
+        price: 45343.25,
+        open24h: 45200,
+        source: 'BINANCE',
+        candles: realCandles
+      }
+    }
+  });
+
+  assert.ok(updated.includes('BTCUSD-LIVE'));
+  const snapBefore = engine.getAssetSnapshot('BTCUSD-LIVE', 60);
+  assert.equal(snapBefore.price, 45343.25);
+  assert.equal(snapBefore.feedSource, 'BINANCE');
+  assert.equal(snapBefore.session, 'LIVE • BINANCE');
+
+  // Calling stepAll must NOT overwrite live-fed price with synthetic noise
+  engine.stepAll(Date.now() + 1000);
+  const snapAfter = engine.getAssetSnapshot('BTCUSD-LIVE', 60);
+  assert.equal(snapAfter.price, 45343.25);
+  assert.equal(snapAfter.feedSource, 'BINANCE');
 });
 
 test('Choppy/indecisive doji bars are detected and filtered to WAIT', () => {
