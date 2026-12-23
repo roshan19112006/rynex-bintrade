@@ -196,9 +196,10 @@ function createRequestHandler({
       });
       res.write(`event: connected\ndata: ${JSON.stringify({ now: Date.now() })}\n\n`);
       sseClients.add(res);
-      req.on('close', () => {
-        sseClients.delete(res);
-      });
+      const cleanup = () => sseClients.delete(res);
+      req.on('close', cleanup);
+      res.on('close', cleanup);
+      res.on('error', cleanup);
       return;
     }
 
@@ -240,9 +241,18 @@ export function createAppServer({
   const sseClients = new Set();
 
   const broadcast = (event, data) => {
+    if (sseClients.size === 0) return;
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of sseClients) {
-      res.write(payload);
+      if (res.writableEnded || res.destroyed) {
+        sseClients.delete(res);
+        continue;
+      }
+      try {
+        res.write(payload);
+      } catch {
+        sseClients.delete(res);
+      }
     }
   };
 

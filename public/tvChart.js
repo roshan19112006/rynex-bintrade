@@ -61,7 +61,7 @@ export class TradingViewChartManager {
     this.ohlcLegendEl = ohlcLegendEl;
     this.fallbackChart = fallbackChart;
 
-    this.engineMode = 'lwc'; // 'lwc' (TradingView Lightweight Charts) | 'tvwidget' (TradingView.com Embed)
+    this.engineMode = 'tvwidget'; // 'tvwidget' (Official TradingView.com) | 'lwc' (TradingView Lightweight Charts + Markers)
     this.chartType = 'candles';
     this.showEMA = true;
     this.showBB = true;
@@ -94,6 +94,7 @@ export class TradingViewChartManager {
     this.widgetRenderedKey = '';
 
     this.initLightweightChart();
+    this.setEngineMode('tvwidget');
   }
 
   initLightweightChart() {
@@ -270,36 +271,32 @@ export class TradingViewChartManager {
     return result;
   }
 
-  async setEngineMode(mode) {
-    this.engineMode = mode === 'tvwidget' ? 'tvwidget' : 'lwc';
-    const showWidget = this.engineMode === 'tvwidget';
+  syncContainerVisibility() {
+    const showWidget = this.engineMode === 'tvwidget' && Boolean(TV_WIDGET_SYMBOLS[this.assetId]);
     if (this.lwcContainer) this.lwcContainer.classList.toggle('hidden', showWidget);
     if (this.ohlcLegendEl) this.ohlcLegendEl.classList.toggle('hidden', showWidget);
     if (this.widgetContainer) this.widgetContainer.classList.toggle('hidden', !showWidget);
+    return showWidget;
+  }
+
+  async setEngineMode(mode) {
+    this.engineMode = mode === 'tvwidget' ? 'tvwidget' : 'lwc';
+    const showWidget = this.syncContainerVisibility();
 
     if (showWidget) {
       await this.renderTradingViewWidget(true);
     } else {
-      this.draw();
+      this.draw(true);
     }
   }
 
   async renderTradingViewWidget(force = false) {
-    if (this.engineMode !== 'tvwidget' || !this.widgetContainer) return;
+    const showWidget = this.syncContainerVisibility();
+    if (!showWidget || !this.widgetContainer) return;
 
     const tvSym = TV_WIDGET_SYMBOLS[this.assetId];
-    if (!tvSym) {
-      this.widgetRenderedKey = '';
-      this.widgetContainer.innerHTML =
-        `<div class="tv-otc-notice">` +
-        `<strong>${this.symbol} is a 24/7 OTC market.</strong>` +
-        `<span>Switch to <b>TV Chart (AI)</b> to view live candlesticks &amp; BUY/SELL markers for OTC pairs, or select a LIVE pair for TradingView.com.</span>` +
-        `</div>`;
-      return;
-    }
-
     const interval = this.tfSeconds >= 300 ? '5' : '1';
-    const key = `${tvSym}:${interval}`;
+    const key = `${tvSym}:${interval}:${this.chartType}`;
     if (!force && this.widgetRenderedKey === key) return;
     this.widgetRenderedKey = key;
 
@@ -354,14 +351,18 @@ export class TradingViewChartManager {
 
     this.candles = sanitizeCandles(candles);
 
-    if (assetOrTfChanged && this.engineMode === 'tvwidget') {
+    const showWidget = this.syncContainerVisibility();
+    if (assetOrTfChanged && showWidget) {
       this.renderTradingViewWidget(true);
     }
     this.draw(assetOrTfChanged);
   }
 
   draw(resetViewport = false) {
-    if (this.engineMode === 'tvwidget') return;
+    if (this.syncContainerVisibility()) {
+      this.renderTradingViewWidget(false);
+      return;
+    }
     if (!this.chart || !this.candleSeries) {
       if (this.fallbackChart) {
         this.fallbackChart.setData({

@@ -84,8 +84,8 @@
             <div class="toolbar-group">
               <span class="toolbar-label">Chart Engine</span>
               <div class="btn-group" id="chartEngineGroup">
-                <button class="tool-btn active" data-engine="lwc">TV Chart</button>
-                <button class="tool-btn" data-engine="tvwidget">TV.com Live</button>
+                <button class="tool-btn active" data-engine="tvwidget">TradingView</button>
+                <button class="tool-btn" data-engine="lwc">TV + AI Markers</button>
               </div>
             </div>
 
@@ -125,15 +125,16 @@
             </div>
           </div>
 
+          <div id="tvPredictionHud" class="tv-prediction-hud wait">
+            <span id="hudPredBadge" class="hud-pred-badge wait">PREDICTION: WAIT</span>
+            <span id="hudPredMeta" class="hud-pred-meta mono">Analyzing live market...</span>
+            <span id="hudPredReason" class="hud-pred-reason">Gathering 1m bars &amp; ML signal</span>
+          </div>
+
           <div class="chart-wrap" id="chartWrap">
-            <div id="tvChartHost" class="tv-chart-host"></div>
-            <div id="tvWidgetHost" class="tv-chart-host hidden"></div>
-            <div id="tvOhlcLegend" class="tv-ohlc-legend"></div>
-            <div id="tvPredictionHud" class="tv-prediction-hud wait">
-              <span id="hudPredBadge" class="hud-pred-badge wait">PREDICTION: WAIT</span>
-              <span id="hudPredMeta" class="hud-pred-meta mono">Analyzing live market...</span>
-              <span id="hudPredReason" class="hud-pred-reason">Gathering 1m bars &amp; ML signal</span>
-            </div>
+            <div id="tvChartHost" class="tv-chart-host hidden"></div>
+            <div id="tvWidgetHost" class="tv-chart-host"></div>
+            <div id="tvOhlcLegend" class="tv-ohlc-legend hidden"></div>
             <div id="activeTradesOverlay" class="active-trades-overlay"></div>
           </div>
         </div>
